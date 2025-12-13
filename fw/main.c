@@ -18,12 +18,14 @@
 #include "pico/bootrom.h"
 #include "pico/cyw43_driver.h"
 #include "pico/multicore.h"
+#include "pico/cyw43_arch.h"
 
 #include "wifi_settings.h"
 
 #include "hardware/gpio.h"
 #include "hardware/sync.h"
 #include "hardware/clocks.h"
+#include "hardware/watchdog.h"
 
 #include "lwip/udp.h"
 
@@ -307,6 +309,7 @@ static void periodic_task(control_status_t* cs) {
         cs->report_update_time = delayed_by_ms(cs->report_update_time, cs->config.report_interval_s * 1000);
         make_report_and_send_by_udp(cs);
     }
+    watchdog_update();
 }
 
 static int32_t remote_handler_get_status(
@@ -318,7 +321,6 @@ static int32_t remote_handler_get_status(
         void* arg) {
 
     control_status_t* cs = (control_status_t *) arg;
-    uint32_t flags = save_and_disable_interrupts();
     switch (input_parameter) {
         case 0:
             // Text report
@@ -340,12 +342,10 @@ static int32_t remote_handler_get_status(
             *output_data_size = 0;
             break;
     }
-    restore_interrupts(flags);
     return 0;
 }
 
 static bool manual_setting(control_status_t* cs, const char* command, size_t size) {
-    uint32_t flags = save_and_disable_interrupts();
     bool ok = false;
     if (strncmp(command, "piv auto", size) == 0) {
         cs->manual_mode = MODE_AUTO;
@@ -367,7 +367,6 @@ static bool manual_setting(control_status_t* cs, const char* command, size_t siz
         cs->manual_mode_end_time = make_timeout_time_ms(cs->config.manual_timeout_s * 1000);
         make_report_and_send_by_udp(cs);
     }
-    restore_interrupts(flags);
     return ok;
 }
 
@@ -523,12 +522,17 @@ int main(void) {
     wifi_settings_remote_set_handler(ID_SET_RELAYS_HANDLER, remote_handler_set_relays, cs);
     wifi_settings_connect();
 
+    // watchdog enabled with 1 second timeout - periodic updates are normally expected every 100ms,
+    // and a software failure causing more than 9 of these to be missed will result in a reboot.
+    watchdog_enable(1000, 1);
+
     // main loop
     absolute_time_t update_time = make_timeout_time_ms(0);
     while (true) {
-        uint32_t flags = save_and_disable_interrupts();
+        cyw43_arch_lwip_begin(); // prevent LWIP callbacks running concurrently with periodic_task
         periodic_task(cs);
-        restore_interrupts(flags);
+        cyw43_arch_lwip_end();
+
         sleep_until(update_time);
         update_time = delayed_by_ms(update_time, 100);
     }
