@@ -20,5 +20,10 @@
 #define TEST_GPIO           6
 #define ADC_PIN             28
 
+#define MIN_INTERNAL_TEMP   -10.0f
+#define MAX_INTERNAL_TEMP   48.0f
+#define MIN_EXTERNAL_TEMP   -10.0f
+#define MAX_EXTERNAL_TEMP   48.0f
+
 
 #endif

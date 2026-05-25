@@ -46,6 +46,7 @@ typedef enum {
     TEMP_COLD = 0,      // Close to freezing
     TEMP_MILD,          // Normal
     TEMP_HOT,           // Too hot
+    TEMP_ERROR,         // Error state
 } temperature_t;
 
 typedef enum {
@@ -86,6 +87,7 @@ typedef struct control_status_t {
     absolute_time_t             report_update_time;
     absolute_time_t             manual_mode_end_time;
     float                       external_temperature_value;
+    float                       internal_temperature_value;
     struct temperature_t*       temperature_handle;
     struct udp_pcb*             comms_pcb;
 } control_status_t;
@@ -109,6 +111,7 @@ static void make_report(control_status_t* cs, char* message, size_t size) {
         case CONTROL_BOOST:
             control_text = "BOOST";
             break;
+        case CONTROL_OFF:
         default:
             break;
     }
@@ -121,17 +124,20 @@ static void make_report(control_status_t* cs, char* message, size_t size) {
         case TEMP_HOT:
             temp_text = "HOT";
             break;
+        case TEMP_ERROR:
+            temp_text = "ERROR";
+            break;
+        case TEMP_MILD:
         default:
             break;
     }
 
     const uint64_t uptime = to_us_since_boot(get_absolute_time()) / 1000000ULL;
-    const float internal_temperature_value = temperature_internal(cs->temperature_handle);
 
     snprintf(message, size,
         "ext %1.2f int %1.2f control %s auto %u temp %s up %u\n",
         (double) cs->external_temperature_value,
-        (double) internal_temperature_value,
+        (double) cs->internal_temperature_value,
         control_text,
         is_manual_mode(cs->manual_mode) ? 0 : 1,
         temp_text,
@@ -162,6 +168,7 @@ static void periodic_task(control_status_t* cs) {
     // Read temperature sensors
     temperature_update(cs->temperature_handle);
     cs->external_temperature_value = temperature_external(cs->temperature_handle);
+    cs->internal_temperature_value = temperature_internal(cs->temperature_handle);
 
     // Determine temperature range
     switch (cs->temperature_band) {
@@ -186,6 +193,14 @@ static void periodic_task(control_status_t* cs) {
         default:
             cs->temperature_band = TEMP_MILD;
             break;
+    }
+
+    // Out of range check
+    if ((cs->internal_temperature_value < MIN_INTERNAL_TEMP)
+    || (cs->internal_temperature_value > MAX_INTERNAL_TEMP)
+    || (cs->external_temperature_value < MIN_EXTERNAL_TEMP)
+    || (cs->external_temperature_value > MAX_EXTERNAL_TEMP)) {
+        cs->temperature_band = TEMP_ERROR;
     }
 
     // Leave manual mode if the timeout is reached
@@ -222,6 +237,9 @@ static void periodic_task(control_status_t* cs) {
         default:
             cs->next_control_mode = CONTROL_OFF;
             break;
+    }
+    if (cs->temperature_band == TEMP_ERROR) {
+        cs->next_control_mode = CONTROL_OFF;
     }
 
     // Change control mode if the update time is reached
@@ -480,6 +498,7 @@ static void state_init(control_status_t* cs) {
         sleep_ms(1000);
     }
     cs->external_temperature_value = temperature_external(cs->temperature_handle);
+    cs->internal_temperature_value = temperature_internal(cs->temperature_handle);
 
     // generate timeouts
     cs->control_mode_update_time = make_timeout_time_ms(cs->config.change_delay_s * 1000);
